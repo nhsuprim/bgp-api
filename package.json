@@ -19,15 +19,6 @@
     },
     "dependencies": {
         "@prisma/client": "^6.19.3",
-        "@types/bcrypt": "^6.0.0",
-        "@types/cookie-parser": "^1.4.10",
-        "@types/cors": "^2.8.19",
-        "@types/express": "^5.0.6",
-        "@types/jsonwebtoken": "^9.0.10",
-        "@types/multer": "^2.3.0",
-        "@types/node": "^26.6.11",
-        "@types/nodemailer": "^8.0.2",
-        "@types/sanitize-html": "^2.16.2",
         "@vercel/blob": "^3.0.1",
         "@vercel/functions": "^4.0.8",
         "axios": "^1.22.0",
@@ -45,8 +36,19 @@
         "prisma": "^6.19.3",
         "sanitize-html": "^2.18.2",
         "sharp": "^0.35.6",
-        "tsx": "^4.23.15",
-        "typescript": "^7.0.2",
         "zod": "^4.6.7"
+    },
+    "devDependencies": {
+        "@types/bcrypt": "^6.0.0",
+        "@types/cookie-parser": "^1.4.10",
+        "@types/cors": "^2.8.19",
+        "@types/express": "^5.0.6",
+        "@types/jsonwebtoken": "^9.0.10",
+        "@types/multer": "^2.3.0",
+        "@types/node": "^22.0.0",
+        "@types/nodemailer": "^8.0.2",
+        "@types/sanitize-html": "^2.16.2",
+        "tsx": "^4.23.15",
+        "typescript": "^5.9.3"
     }
 }
