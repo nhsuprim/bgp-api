@@ -1,0 +1,7 @@
+node_modules
+dist
+.env
+
+# upload করা ছবি (server-এর disk-এ থাকে)
+uploads/*
+!uploads/.gitkeep

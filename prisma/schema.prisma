@@ -1,0 +1,1195 @@
+// Prisma 6.19 (Prisma 7 এখনো MongoDB সাপোর্ট করে না)
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CUSTOMER
+  ADMIN
+  // Admin-এর বানানো account: যা করতে পারবে তা StaffRole-এর permission ঠিক করে
+  STAFF
+}
+
+enum UserStatus {
+  ACTIVE
+  BLOCKED
+  DELETED
+}
+
+enum OtpPurpose {
+  REGISTER
+  LOGIN
+  RESET_PASSWORD
+  // নতুন browser/device থেকে admin panel-এ ঢোকার সময় email OTP
+  DEVICE_LOGIN
+}
+
+enum OtpChannel {
+  EMAIL
+  SMS
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  RETURNED
+}
+
+enum PaymentMethod {
+  COD
+  // হাতে Send Money করে Transaction ID দেওয়া (manual)
+  ONLINE
+  // bKash/Nagad নম্বরে Cash Out, সাথে charge (manual যাচাই)
+  BKASH_PERSONAL
+  NAGAD_PERSONAL
+  BKASH
+  NAGAD
+}
+
+enum PaymentStatus {
+  UNPAID
+  PAID
+  REFUNDED
+}
+
+enum PaymentGateway {
+  BKASH
+  NAGAD
+}
+
+enum GatewayPaymentStatus {
+  INITIATED
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+// bKash/Nagad-এর সাথে প্রতিটা চেষ্টা (gateway-এর নিজের id, trxID)
+type GatewayPayment {
+  provider     PaymentGateway
+  // bKash paymentID বা Nagad paymentRefId
+  paymentId    String
+  // Nagad-কে পাঠানো orderId (প্রতি চেষ্টায় আলাদা)
+  reference    String?
+  trxId        String?
+  payer        String?
+  amount       Float
+  status       GatewayPaymentStatus @default(INITIATED)
+  message      String?
+  createdAt    DateTime
+  completedAt  DateTime?
+  refundTrxId  String?
+  refundedAt   DateTime?
+}
+
+enum CouponType {
+  PERCENT
+  FIXED
+}
+
+enum CouponScope {
+  ALL
+  PRODUCTS
+  CATEGORIES
+}
+
+model Coupon {
+  id               String      @id @default(auto()) @map("_id") @db.ObjectId
+  // সবসময় বড় হাতের অক্ষরে
+  code             String      @unique
+  description      String?
+  type             CouponType
+  value            Float
+  // PERCENT হলে সর্বোচ্চ কত টাকা ছাড় (null = সীমা নেই)
+  maxDiscount      Float?
+  // যোগ্য product-গুলোর মোট দাম অন্তত এত হতে হবে
+  minSubtotal      Float?
+  scope            CouponScope @default(ALL)
+  productIds       String[]    @db.ObjectId
+  // মূল category দিলে তার sub-category-ও ধরা হয়
+  categoryIds      String[]    @db.ObjectId
+  startsAt         DateTime?
+  endsAt           DateTime?
+  // মোট কতবার ব্যবহার করা যাবে (null = সীমাহীন)
+  usageLimit       Int?
+  // একজন customer (মোবাইল নম্বর) কতবার
+  perCustomerLimit Int?        @default(1)
+  usedCount        Int         @default(0)
+  isActive         Boolean     @default(true)
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  @@map("coupons")
+}
+
+enum CourierProvider {
+  STEADFAST
+  PATHAO
+  REDX
+  PAPERFLY
+  CARRYBEE
+  // API নেই এমন যেকোনো courier: admin নিজে tracking code বসায়
+  OTHER
+}
+
+// API ছাড়া courier (নাম + tracking link, {code} জায়গায় tracking code বসে)
+type ManualCourier {
+  name        String
+  trackingUrl String?
+}
+
+// Courier-এ পাঠানো parcel
+// Courier-এর টাকা: COD তুলে courier আমাদের কবে দিল
+enum CourierPayoutStatus {
+  PENDING // courier টাকা তুলেছে, এখনো দেয়নি
+  PAID // courier আমাদের দিয়ে দিয়েছে
+  NONE // টাকা তোলার কিছু নেই (online paid বা ফেরত)
+}
+
+// Courier থেকে আসা প্রতিটা খবর (webhook, ঘণ্টায় একবার খোঁজ, বা admin নিজে)
+type CourierEvent {
+  status  String
+  message String?
+  source  String // webhook | poll | admin
+  at      DateTime
+}
+
+type OrderShipment {
+  provider        CourierProvider
+  courierName     String
+  consignmentId   String
+  trackingUrl     String?
+  codAmount       Float                @default(0)
+  trackingCode    String?
+  // courier-এর নিজের status (যেমন in_review, delivered)
+  status          String?
+  // শেষ tracking message (যেমন "Parcel is out for delivery")
+  message         String?
+  // courier-এর চার্জ (আমাদের খরচ)
+  deliveryFee     Float?
+  // customer-এর কাছ থেকে courier আসলে কত তুলেছে (partial হলে কম)
+  collectedAmount Float?
+  deliveredAt     DateTime?
+  returnedAt      DateTime?
+  payoutStatus    CourierPayoutStatus?
+  payoutAmount    Float?
+  // courier-এর invoice / payment id
+  payoutRef       String?
+  payoutAt        DateTime?
+  // false হলে courier-এর খবরে order-এর status আর নিজে থেকে বদলায় না (admin হাতে চালাবে)
+  autoSync        Boolean              @default(true)
+  events          CourierEvent[]
+  sentAt          DateTime
+  checkedAt       DateTime?
+}
+
+// Courier API credentials (secret গুলো encrypt করা)
+model CourierSetting {
+  id                  String           @id @default(auto()) @map("_id") @db.ObjectId
+  key                 String           @unique
+  defaultProvider     CourierProvider?
+  steadfastEnabled    Boolean          @default(false)
+  steadfastBaseUrl    String?
+  steadfastApiKey     String?
+  steadfastSecretKey  String?
+  pathaoEnabled       Boolean          @default(false)
+  pathaoSandbox       Boolean          @default(true)
+  pathaoBaseUrl       String?
+  pathaoClientId      String?
+  pathaoClientSecret  String?
+  pathaoUsername      String?
+  pathaoPassword      String?
+  pathaoStoreId       String?
+  // kg, প্রতি parcel-এর আনুমানিক ওজন
+  pathaoItemWeight    Float            @default(0.5)
+  redxEnabled         Boolean          @default(false)
+  redxSandbox         Boolean          @default(false)
+  redxBaseUrl         String?
+  redxApiToken        String?
+  paperflyEnabled     Boolean          @default(false)
+  paperflyBaseUrl     String?
+  paperflyUsername    String?
+  paperflyPassword    String?
+  paperflyApiKey      String?
+  paperflyStoreName   String?
+  carrybeeEnabled     Boolean          @default(false)
+  carrybeeSandbox     Boolean          @default(false)
+  carrybeeBaseUrl     String?
+  carrybeeClientId    String?
+  carrybeeClientSecret String?
+  carrybeeClientContext String?
+  carrybeeStoreId     String?
+  manualCouriers      ManualCourier[]
+  // Webhook URL-এর গোপন অংশ (প্রথমবার নিজে থেকে তৈরি হয়)
+  webhookToken        String?
+  // Pathao webhook page-এ দেখানো "Integration secret" (উত্তরের header-এ ফেরত দিতে হয়)
+  pathaoWebhookSecret String?
+  // Courier-এর খবরে নিজে থেকে কী কী হবে
+  autoDeliver         Boolean          @default(true)
+  autoReturn          Boolean          @default(true)
+  autoPayout          Boolean          @default(true)
+  updatedAt           DateTime         @updatedAt
+
+  @@map("courier_settings")
+}
+
+// bKash/Nagad credentials (secret গুলো AES-256-GCM দিয়ে encrypt করা, key থাকে .env-এ)
+model PaymentGatewaySetting {
+  id               String   @id @default(auto()) @map("_id") @db.ObjectId
+  key              String   @unique
+  bkashEnabled     Boolean  @default(false)
+  bkashSandbox     Boolean  @default(true)
+  bkashBaseUrl     String?
+  bkashAppKey      String?
+  bkashAppSecret   String?
+  bkashUsername    String?
+  bkashPassword    String?
+  nagadEnabled     Boolean  @default(false)
+  nagadSandbox     Boolean  @default(true)
+  nagadBaseUrl     String?
+  nagadMerchantId  String?
+  nagadMerchantNumber String?
+  nagadPublicKey   String?
+  nagadPrivateKey  String?
+  // এত মিনিটে payment না হলে order নিজে cancel হয়ে stock ফেরত যায়
+  unpaidTimeoutMinutes Int  @default(60)
+  updatedAt        DateTime @updatedAt
+
+  @@map("payment_gateway_settings")
+}
+
+enum TicketStatus {
+  OPEN
+  CLOSED
+}
+
+model User {
+  id             String     @id @default(auto()) @map("_id") @db.ObjectId
+  name           String
+  email          String     @unique
+  // phone/googleId optional, তাই @unique নয় (MongoDB-তে একাধিক null unique index ভাঙে); service-এ uniqueness চেক
+  phone          String?
+  password       String?
+  googleId       String?
+  role           Role       @default(CUSTOMER)
+  status         UserStatus @default(ACTIVE)
+  // isVerified = email যাচাই হয়েছে
+  isVerified     Boolean    @default(false)
+  phoneVerified  Boolean    @default(false)
+  avatar         String?
+  avatarPublicId String?
+  rewardPoints   Int        @default(0)
+  tokenVersion   Int        @default(0)
+  // শুধু STAFF-এর: কোন role (Order manager, Content editor ইত্যাদি)
+  staffRoleId    String?    @db.ObjectId
+  staffRole      StaffRole? @relation(fields: [staffRoleId], references: [id])
+  createdAt      DateTime   @default(now())
+  updatedAt      DateTime   @updatedAt
+
+  otps           Otp[]
+  sessions       Session[]
+  trustedDevices TrustedDevice[]
+  addresses Address[]
+  wishlist  WishlistItem[]
+  reviews   Review[]
+  orders    Order[]
+  tickets   SupportTicket[]
+
+  @@index([phone])
+  @@index([googleId])
+  @@index([role, status])
+  @@index([staffRoleId])
+  @@map("users")
+}
+
+// Admin panel-এর role: নাম আর কোন কোন অংশ চালাতে পারবে
+model StaffRole {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  name        String   @unique
+  description String?
+  permissions String[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users User[]
+
+  @@map("staff_roles")
+}
+
+model Otp {
+  id        String     @id @default(auto()) @map("_id") @db.ObjectId
+  userId    String     @db.ObjectId
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purpose   OtpPurpose
+  channel   OtpChannel @default(EMAIL)
+  codeHash  String
+  attempts  Int        @default(0)
+  expiresAt DateTime
+  createdAt DateTime   @default(now())
+
+  @@index([userId, purpose])
+  @@map("otps")
+}
+
+// প্রতিটা login (device) এর আলাদা session। refreshToken-এর hash রাখা হয়, token নিজে নয়।
+model Session {
+  id               String    @id @default(auto()) @map("_id") @db.ObjectId
+  userId           String    @db.ObjectId
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // এখনকার refreshToken-এর hash
+  refreshHash      String
+  // আগের refreshToken-এর hash: নবায়নের উত্তর পথে হারালেও আগেরটা চলে
+  prevRefreshHash  String?
+  // শেষ কবে refreshToken বদলানো হয়েছে (১২ ঘণ্টায় একবার বদলায়)
+  rotatedAt        DateTime  @default(now())
+  // প্রতিবার ব্যবহারে আবার ৩৬৫ দিন বাড়ে
+  expiresAt        DateTime
+  lastUsedAt       DateTime  @default(now())
+  userAgent        String?
+  ip               String?
+  createdAt        DateTime  @default(now())
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+// OTP দিয়ে চেনা browser (adcityDevice cookie)। ১৮০ দিন পর আবার OTP লাগে।
+model TrustedDevice {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId     String   @db.ObjectId
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // adcityDevice cookie-এর মানের hash
+  tokenHash  String   @unique
+  expiresAt  DateTime
+  lastUsedAt DateTime @default(now())
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+  @@map("trusted_devices")
+}
+
+model Address {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId      String   @db.ObjectId
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  label       String?
+  name        String
+  phone       String
+  district    String?
+  area        String?
+  addressLine String
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([userId, isDefault])
+  @@map("addresses")
+}
+
+// Product module পরে পূর্ণাঙ্গ হবে; আপাতত wishlist/dashboard-এর জন্য মূল field
+enum CustomizationMode {
+  INHERIT // Product page setting-এর category অনুযায়ী
+  ON // সবসময় দেখাবে
+  OFF // কখনো দেখাবে না
+}
+
+enum ProductStatus {
+  DRAFT // শুধু admin দেখে
+  ACTIVE // site-এ দেখায়
+  ARCHIVED // বিক্রি বন্ধ, site-এ দেখায় না
+}
+
+// Gallery-র একটা ছবি
+type ProductImage {
+  url      String
+  publicId String
+  alt      String @default("")
+}
+
+// Variant-এর ধরন, যেমন { name: "Color", values: ["Red", "Blue"] }
+type ProductOption {
+  name   String
+  values String[]
+}
+
+// Variant-এর একটা মান, যেমন { name: "Color", value: "Red" }
+type VariantOptionValue {
+  name  String
+  value String
+}
+
+// Variant: নিজস্ব দাম, stock, SKU আর ছবি (gallery-র একটা ছবির publicId)
+type ProductVariant {
+  id            String // server-এ তৈরি uuid; cart/order এটা দিয়ে variant চেনে
+  options       VariantOptionValue[]
+  sku           String?
+  buyingPrice   Float?
+  basePrice     Float
+  discountPrice Float?
+  stock         Int                  @default(0)
+  imageId       String? // images[].publicId
+  isActive      Boolean              @default(true)
+}
+
+// Product-এর নিচের ছোট তথ্য, যেমন { label: "Material", value: "Ceramic" }
+type ProductSpec {
+  label String
+  value String
+}
+
+model Product {
+  id               String         @id @default(auto()) @map("_id") @db.ObjectId
+  name             String
+  slug             String         @unique
+  sku              String? // product-level SKU (variant না থাকলে)
+  shortDescription String         @default("")
+  description      String         @default("") // sanitize করা HTML ("Product details")
+  specs            ProductSpec[]
+  categoryId       String         @db.ObjectId
+  category         Category       @relation(fields: [categoryId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  brand            String?
+  tags             String[]
+  images           ProductImage[]
+
+  // দাম (variant না থাকলে এগুলোই চলে)। buyingPrice শুধু admin দেখে।
+  buyingPrice   Float?
+  basePrice     Float
+  discountPrice Float?
+  // খোঁজা, sort আর card-এর জন্য server-এ হিসাব করা: সবচেয়ে কম বিক্রয়মূল্য, আর ছাড় থাকলে তার আগের দাম
+  price         Float
+  regularPrice  Float?
+
+  // Stock (variant থাকলে সব variant-এর যোগফল)
+  stock         Int     @default(0)
+  trackStock    Boolean @default(true)
+  lowStockAlert Int     @default(5)
+  minOrderQty   Int     @default(1)
+  maxOrderQty   Int?
+  unit          String  @default("pcs")
+  weight        Float? // gram, delivery charge হিসাবের জন্য
+
+  options  ProductOption[]
+  variants ProductVariant[]
+
+  rating      Float @default(0)
+  reviewCount Int   @default(0)
+  soldCount   Int   @default(0)
+
+  status            ProductStatus     @default(DRAFT)
+  isFeatured        Boolean           @default(false)
+  isBestSelling     Boolean           @default(false)
+  // Order-এর সময় ছবি/text/Design: INHERIT = admin-এর বাছাই করা category অনুযায়ী
+  customizationMode CustomizationMode @default(INHERIT)
+  videoUrl          String?
+
+  metaTitle       String @default("")
+  metaDescription String @default("")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  wishlistedBy WishlistItem[]
+  reviews      Review[]
+
+  @@index([status, createdAt])
+  @@index([categoryId, status])
+  @@index([status, isFeatured])
+  @@index([status, isBestSelling])
+  @@index([status, soldCount])
+  @@map("products")
+}
+
+// Customer review: admin approve করলে site-এ দেখায়
+model Review {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  productId  String   @db.ObjectId
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  userId     String   @db.ObjectId
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  rating     Int
+  comment    String
+  isApproved Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([productId, userId])
+  @@index([productId, isApproved, createdAt])
+  @@map("reviews")
+}
+
+model WishlistItem {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId    String   @db.ObjectId
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  productId String   @db.ObjectId
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, productId])
+  @@index([userId, createdAt])
+  @@map("wishlist_items")
+}
+
+// Order-এর সময়ের customer-এর ছবি/লেখা/Design
+type OrderCustomizationImage {
+  url      String
+  publicId String
+}
+
+type OrderLineCustomization {
+  images OrderCustomizationImage[]
+  text   String?
+  design String?
+}
+
+// Snapshot: order-এর সময়ের নাম, দাম, কেনা দাম (profit-এর জন্য) কপি করে রাখা
+type OrderLine {
+  productId     String                  @db.ObjectId
+  variantId     String?
+  categoryId    String                  @db.ObjectId
+  name          String
+  slug          String
+  sku           String?
+  image         String?
+  variantLabel  String?
+  price         Float
+  buyingPrice   Float?
+  quantity      Int
+  customization OrderLineCustomization?
+}
+
+type OrderCustomer {
+  name     String
+  phone    String
+  email    String?
+  address  String
+  district String
+  thana    String?
+}
+
+// "Ship to different address" দিলে: যিনি কিনছেন (customer = যে পাবে)
+type OrderBilling {
+  name    String
+  phone   String
+  email   String?
+  address String?
+}
+
+// ঢাকার ভিতরে/বাইরে home delivery, নাকি দোকান থেকে নিজে নেবে
+enum DeliveryMethod {
+  INSIDE
+  OUTSIDE
+  PICKUP
+}
+
+// Status বদলের ইতিহাস (কে, কখন, কেন)
+type OrderStatusLog {
+  status OrderStatus
+  note   String?
+  by     String?
+  at     DateTime
+}
+
+model Order {
+  id             String           @id @default(auto()) @map("_id") @db.ObjectId
+  orderNumber    String           @unique
+  userId         String?          @db.ObjectId
+  user           User?            @relation(fields: [userId], references: [id])
+  customer       OrderCustomer
+  billing        OrderBilling?
+  deliveryMethod DeliveryMethod?
+  // Gift wrapping paper (checkout থেকে)
+  giftWrap       Boolean          @default(false)
+  giftWrapFee    Float            @default(0)
+  items          OrderLine[]
+  subtotal       Float
+  deliveryFee    Float            @default(0)
+  // admin এখনো ডেলিভারি চার্জ ঠিক না করলে false (পরে order-এ বসানো যায়)
+  deliveryFeeSet Boolean          @default(true)
+  // মোট ছাড় (coupon + admin-এর বাড়তি ছাড়)
+  discount       Float            @default(0)
+  couponCode     String?
+  couponDiscount Float            @default(0)
+  total          Float
+  // items-এর কেনা দামের যোগফল (কেনা দাম না থাকলে 0)
+  costTotal      Float            @default(0)
+  status         OrderStatus      @default(PENDING)
+  paymentMethod  PaymentMethod    @default(COD)
+  paymentStatus  PaymentStatus    @default(UNPAID)
+  transactionId  String?
+  // bKash personal: যে নম্বর থেকে টাকা পাঠিয়েছে
+  payerNumber    String?
+  // bKash personal Send Money charge (total-এ যোগ হয়)
+  paymentFee     Float            @default(0)
+  // কোন অটো SMS গেছে (PLACED/CONFIRMED/DELIVERED), যাতে দুবার না যায়
+  smsSent        String[]         @default([])
+  // কোন অটো Email গেছে (PLACED/DELIVERED)
+  emailSent      String[]         @default([])
+  // Admin-এর নেওয়া অগ্রিম (advance): বাকি = total − advancePaid
+  advancePaid    Float            @default(0)
+  advanceNote    String?
+  gateway        GatewayPayment?
+  shipment       OrderShipment?
+  paidAt         DateTime?
+  history        OrderStatusLog[]
+  customerNote   String?
+  adminNote      String?
+  courier        String?
+  trackingCode   String?
+  deliveredAt    DateTime?
+  ip             String?
+  // Meta CAPI-র জন্য (bKash/Nagad-এ টাকা আসার পরে Purchase পাঠাতে লাগে)
+  userAgent      String?
+  fbp            String?
+  fbc            String?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+  @@index([createdAt])
+  @@index([customer.phone])
+  @@index([gateway.paymentId])
+  @@index([shipment.consignmentId])
+  @@index([couponCode])
+  @@map("orders")
+}
+
+// Checkout: ডেলিভারি চার্জ আর পেমেন্টের নিয়ম (admin থেকে)
+model OrderSetting {
+  id                 String   @id @default(auto()) @map("_id") @db.ObjectId
+  key                String   @unique
+  // null = এখনো ঠিক করা হয়নি
+  insideDhakaCharge  Float?
+  outsideDhakaCharge Float?
+  // এর বেশি কিনলে ডেলিভারি ফ্রি (null = নেই)
+  freeDeliveryMin    Float?
+  // এই জেলাগুলো "ঢাকার ভিতরে" ধরা হয়
+  insideDistricts    String[] @default(["Dhaka"])
+  codEnabled         Boolean  @default(true)
+  onlineEnabled      Boolean  @default(false)
+  onlineLabel        String   @default("Online Payment")
+  // যেমন bKash/Nagad নম্বর আর কীভাবে পাঠাবে
+  onlineInstructions String   @default("")
+  // COD শুধু ঢাকার ভিতরে (আর pickup-এ)
+  codInsideOnly      Boolean  @default(false)
+  // bKash personal নম্বরে Send Money (gateway ছাড়া)
+  bkashPersonalEnabled Boolean @default(false)
+  bkashPersonalNumber  String  @default("")
+  // মোট দামের কত % charge যোগ হবে
+  bkashPersonalCharge  Float   @default(0)
+  // Nagad Cash Out (0% = customer-এর জন্য free)
+  nagadPersonalEnabled Boolean @default(false)
+  nagadPersonalNumber  String  @default("")
+  nagadPersonalCharge  Float   @default(0)
+  // দোকান থেকে নিজে নেওয়া (Free pickup)
+  pickupEnabled      Boolean  @default(true)
+  pickupLabel        String   @default("Free Pickup")
+  pickupAddress      String   @default("Mirhajirbag Chowrasta, Jatrabari")
+  // Gift wrapping paper
+  giftWrapEnabled    Boolean  @default(true)
+  giftWrapLabel      String   @default("With wrapping paper")
+  giftWrapPrice      Float    @default(20)
+  updatedAt          DateTime @updatedAt
+
+  @@map("order_settings")
+}
+
+// Order number-এর ক্রমিক সংখ্যা
+model Counter {
+  id    String @id @default(auto()) @map("_id") @db.ObjectId
+  key   String @unique
+  value Int    @default(0)
+
+  @@map("counters")
+}
+
+// Product-এর দিনভিত্তিক view আর add-to-cart (Conversion funnel report)
+model ProductStat {
+  id        String @id @default(auto()) @map("_id") @db.ObjectId
+  productId String @db.ObjectId
+  // Asia/Dhaka তারিখ, যেমন 2026-12-12
+  day       String
+  views     Int    @default(0)
+  addToCart Int    @default(0)
+
+  @@unique([productId, day])
+  @@index([day])
+  @@map("product_stats")
+}
+
+model SupportTicket {
+  id        String       @id @default(auto()) @map("_id") @db.ObjectId
+  userId    String       @db.ObjectId
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subject   String
+  message   String
+  status    TicketStatus @default(OPEN)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+
+  @@index([userId, status])
+  @@map("support_tickets")
+}
+
+model NewsletterSubscriber {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  email     String   @unique
+  createdAt DateTime @default(now())
+
+  @@map("newsletter_subscribers")
+}
+
+// Mother category (parentId null) ও তার child category
+model Category {
+  id            String     @id @default(auto()) @map("_id") @db.ObjectId
+  name          String
+  slug          String     @unique
+  parentId      String?    @db.ObjectId
+  parent        Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  children      Category[] @relation("CategoryTree")
+  image         String?
+  imagePublicId String?
+  order         Int        @default(0)
+  isActive      Boolean    @default(true)
+  // Header menu-তে দেখাবে কিনা (admin toggle)। Mother off হলে তার child-ও header-এ আসবে না।
+  showInHeader  Boolean    @default(true)
+  products      Product[]
+  // Homepage "Featured Categories" carousel-এ দেখাবে কিনা (admin toggle)
+  isFeatured    Boolean    @default(false)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  @@index([parentId, order])
+  @@index([isActive])
+  @@index([showInHeader])
+  @@index([isFeatured, isActive, order])
+  @@map("categories")
+}
+
+// Header/Footer-এর সব customisable জিনিস (একটাই document, key = "main")
+model SiteSetting {
+  id                 String   @id @default(auto()) @map("_id") @db.ObjectId
+  key                String   @unique
+  headerLogo         String?
+  headerLogoPublicId String?
+  footerLogo         String?
+  footerLogoPublicId String?
+  favicon            String?
+  faviconPublicId    String?
+  // Facebook/Google share-এর default ছবি (SEO)
+  ogImage            String?
+  ogImagePublicId    String?
+  // topBar, contact, socialLinks, features, footerColumns, paymentMethods, colors, copyright (Zod দিয়ে যাচাই)
+  config             Json
+  updatedAt          DateTime @updatedAt
+
+  @@map("site_settings")
+}
+
+enum BannerType {
+  HERO // Homepage banner: বামের slider
+  POST_CARD // Post card: একটা ডানে (isSide), বাকিগুলো homepage-এর নিচে
+}
+
+model Banner {
+  id            String     @id @default(auto()) @map("_id") @db.ObjectId
+  type          BannerType
+  title         String // alt text হিসেবেও ব্যবহার হয়
+  image         String
+  imagePublicId String
+  // category path (/category/mug) বা যেকোনো link; না থাকলে ক্লিক হয় না
+  href          String?
+  isActive      Boolean    @default(true)
+  // শুধু POST_CARD: slider-এর পাশে দেখাবে। একসাথে একটাই true থাকে।
+  isSide        Boolean    @default(false)
+  order         Int        @default(0)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  @@index([type, isActive, order])
+  @@map("banners")
+}
+
+// Admin-এর বানানো page (Terms, Privacy, FAQ ...), /<slug>-এ দেখায়
+model Page {
+  id              String   @id @default(auto()) @map("_id") @db.ObjectId
+  title           String
+  slug            String   @unique
+  content         String // sanitize করা HTML
+  metaTitle       String   @default("")
+  metaDescription String   @default("")
+  isPublished     Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([isPublished])
+  @@map("pages")
+}
+
+// Product page-এর সব product-এ একই অংশ (Delivery & Returns ইত্যাদি) + Messenger/WhatsApp order
+type ProductInfoSection {
+  key      String // uuid
+  title    String
+  icon     String  @default("info")
+  content  String // sanitize করা HTML
+  isActive Boolean @default(true)
+}
+
+// Order-এর সময় customer যা দেয়: ছবি, বাড়তি লেখা, Design dropdown
+type CustomizationSetting {
+  // এই category (mother দিলে তার child-ও) -র product-এ দেখায়
+  categoryIds    String[]
+  imageEnabled   Boolean  @default(true)
+  imageLabel     String   @default("Upload your images")
+  imageMax       Int      @default(5)
+  imageRequired  Boolean  @default(false)
+  textEnabled    Boolean  @default(true)
+  textLabel      String   @default("Additional text")
+  textRequired   Boolean  @default(false)
+  designEnabled  Boolean  @default(true)
+  designLabel    String   @default("Design")
+  designRequired Boolean  @default(true)
+  designOptions  String[]
+}
+
+model ProductPageSetting {
+  id             String                @id @default(auto()) @map("_id") @db.ObjectId
+  key            String                @unique // "main"
+  sections       ProductInfoSection[]
+  // m.me/<page> link; ফাঁকা থাকলে Messenger বোতাম লুকানো
+  messengerUrl   String?
+  // আন্তর্জাতিক format-এ নম্বর (8801XXXXXXXXX); ফাঁকা থাকলে WhatsApp বোতাম লুকানো
+  whatsappNumber String?
+  showShare      Boolean               @default(true)
+  showReviews    Boolean               @default(true)
+  // সব page-এর কোণায় Messenger/WhatsApp/Call বোতাম (চাপলে খোলে)
+  floatingContact Boolean              @default(true)
+  customization  CustomizationSetting?
+  updatedAt      DateTime              @updatedAt
+
+  @@map("product_page_settings")
+}
+
+// SMS, Email, Google login, Analytics, Meta Pixel: admin থেকে বসানো (secret encrypt করা)
+model IntegrationSetting {
+  id                 String   @id @default(auto()) @map("_id") @db.ObjectId
+  key                String   @unique
+  smsProvider        String   @default("console")
+  smsUrlTemplate     String?
+  smsApiKey          String?
+  smsSenderId        String?
+  // Order-এর অটো SMS: চালু/বন্ধ আর লেখা ({name} {order} {total} {track})
+  smsOnPlaced        Boolean  @default(true)
+  smsPlacedText      String   @default("Dear {name}, your order {order} has been placed. Total Tk {total}. Track your order: {track} - bgp.com.bd")
+  smsOnConfirmed     Boolean  @default(false)
+  smsConfirmedText   String   @default("Dear {name}, your order {order} is confirmed and will be shipped soon. Track: {track} - bgp.com.bd")
+  smsOnDelivered     Boolean  @default(true)
+  smsDeliveredText   String   @default("Thank you {name} for shopping with bgp.com.bd! Your order {order} has been delivered. Hope to see you again.")
+  // Order-এর অটো Email: চালু/বন্ধ, subject, লেখা (একই {tag} সহ), item-এর তালিকা দেখাবে কিনা
+  emailOnPlaced        Boolean @default(true)
+  emailPlacedSubject   String  @default("Order {order} placed successfully - bgp.com.bd")
+  emailPlacedBody      String  @default("Dear {name},\n\nThank you for your order! We have received your order {order} and will confirm it soon.\n\nTotal: Tk {total}\nPayment: {payment}\n\nYou can track your order here: {track}")
+  emailPlacedItems     Boolean @default(true)
+  emailOnDelivered     Boolean @default(true)
+  emailDeliveredSubject String @default("Your order {order} has been delivered - bgp.com.bd")
+  emailDeliveredBody   String  @default("Dear {name},\n\nYour order {order} has been delivered successfully. Thank you for shopping with bgp.com.bd!\n\nWe hope you love it. See you again soon.")
+  emailDeliveredItems  Boolean @default(false)
+  // সব email-এর ডিজাইন: উপরের রং আর নিচের লেখা
+  emailColor           String  @default("#8457a4")
+  emailFooter          String  @default("bgp.com.bd · 01970-811588 · support@bgp.com.bd")
+  smtpHost           String?
+  smtpPort           Int?
+  smtpSecure         Boolean  @default(true)
+  smtpUser           String?
+  smtpPass           String?
+  mailFrom           String?
+  googleClientId     String?
+  ga4Id              String?
+  gtmId              String?
+  // Tawk.to live chat: "propertyId/widgetId" (widget code বা chat link থেকে বের করা)
+  tawkId             String?
+  metaPixelId        String?
+  metaCapiToken      String?
+  metaTestEventCode  String?
+  // Facebook Page review: Page ID + Page access token (encrypt করা)
+  fbPageId           String?
+  fbPageToken        String?
+  // শুধু "recommend করেছেন" (positive) review site-এ দেখায়
+  fbReviewsPositiveOnly Boolean @default(true)
+  fbReviewsSyncedAt  DateTime?
+  fbReviewsError     String?
+  updatedAt          DateTime @updatedAt
+
+  @@map("integration_settings")
+}
+
+// Facebook Page থেকে আনা review (প্রতি ৬ ঘণ্টায় নিজে থেকে আসে)
+model FacebookReview {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  // reviewer id + সময় দিয়ে বানানো, একই review দুবার আসে না
+  fbKey          String   @unique
+  reviewerName   String
+  rating         Int?
+  recommendation String?
+  text           String
+  reviewedAt     DateTime
+  // admin লুকিয়ে রাখতে পারে
+  hidden         Boolean  @default(false)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([hidden, reviewedAt])
+  @@map("facebook_reviews")
+}
+
+// কে কখন গুরুত্বপূর্ণ setting বদলাল (secret-এর মান কখনো লেখা হয় না)
+model AuditLog {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  action    String
+  userId    String   @db.ObjectId
+  userName  String
+  ip        String?
+  // কোন ঘরগুলো বদলেছে (শুধু নাম)
+  fields    String[]
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ---------- Support / Recent work / Clients / Blog ----------
+
+// /support, /blog-এর admin-এর বসানো লেখা আর on/off (একটাই document, key = "main")
+// support: hours, phone, whatsapp, location, mapUrl, contactInfo (TXT file থেকে), termsUrl
+// blog: notice bar on/off, related blog (list page sidebar, single page sidebar, নিচের grid) on/off
+model ContentSetting {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  key       String   @unique
+  config    Json
+  updatedAt DateTime @updatedAt
+
+  @@map("content_settings")
+}
+
+enum ContactMessageStatus {
+  NEW
+  READ
+  REPLIED
+}
+
+// /support-এর "Send us a message" form
+model ContactMessage {
+  id        String               @id @default(auto()) @map("_id") @db.ObjectId
+  name      String
+  email     String
+  phone     String
+  message   String
+  status    ContactMessageStatus @default(NEW)
+  userId    String?              @db.ObjectId
+  ip        String?
+  createdAt DateTime             @default(now())
+  updatedAt DateTime             @updatedAt
+
+  @@index([status, createdAt])
+  @@map("contact_messages")
+}
+
+type GalleryImage {
+  url      String
+  publicId String
+  width    Int
+  height   Int
+}
+
+// Our Recent Work: একটা কাজে এক বা একাধিক ছবি (masonry gallery)
+model WorkItem {
+  id          String         @id @default(auto()) @map("_id") @db.ObjectId
+  title       String
+  description String         @default("")
+  images      GalleryImage[]
+  // ঐচ্ছিক link (product/category)
+  href        String?
+  isActive    Boolean        @default(true)
+  order       Int            @default(0)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@index([isActive, order])
+  @@map("work_items")
+}
+
+// Our Recent Work-এর Video gallery: YouTube / Facebook / Vimeo link
+model WorkVideo {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  title       String
+  // admin যে link দিয়েছে
+  url         String
+  // YOUTUBE | FACEBOOK | VIMEO
+  provider    String
+  videoId     String?
+  // iframe-এ চালানোর link (server বানায়)
+  embedUrl    String
+  // নিজের thumbnail (ঐচ্ছিক); না দিলে YouTube/Vimeo-র নিজেরটা
+  thumbnail   String?
+  thumbnailId String?
+  isActive    Boolean  @default(true)
+  order       Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([isActive, order])
+  @@map("work_videos")
+}
+
+// Our Clients: প্রতিষ্ঠানের logo + নাম
+model Client {
+  id            String   @id @default(auto()) @map("_id") @db.ObjectId
+  name          String
+  logo          String
+  logoPublicId  String
+  website       String?
+  isActive      Boolean  @default(true)
+  order         Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([isActive, order])
+  @@map("clients")
+}
+
+model BlogCategory {
+  id        String     @id @default(auto()) @map("_id") @db.ObjectId
+  name      String
+  slug      String     @unique
+  order     Int        @default(0)
+  posts     BlogPost[]
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  @@map("blog_categories")
+}
+
+model BlogPost {
+  id              String        @id @default(auto()) @map("_id") @db.ObjectId
+  title           String
+  slug            String        @unique
+  // list-এ দেখানো ছোট লেখা; ফাঁকা থাকলে content থেকে কেটে নেওয়া হয়
+  excerpt         String        @default("")
+  content         String // sanitize করা HTML
+  coverImage      String?
+  coverPublicId   String?
+  categoryId      String?       @db.ObjectId
+  category        BlogCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  isPublished     Boolean       @default(false)
+  publishedAt     DateTime?
+  metaTitle       String        @default("")
+  metaDescription String        @default("")
+  recommendCount  Int           @default(0)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  @@index([isPublished, publishedAt])
+  @@index([categoryId, isPublished, publishedAt])
+  @@map("blog_posts")
+}
+
+// Blog page-এর উপরের notice bar (প্রতিষ্ঠানের জরুরি notice)
+model Notice {
+  id          String   @id @default(auto()) @map("_id") @db.ObjectId
+  title       String
+  description String   @default("")
+  isActive    Boolean  @default(true)
+  order       Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([isActive, order])
+  @@map("notices")
+}
+
+// ---------- Bill / Challan (হাতে বানানো, order ছাড়া) ----------
+
+enum BillDocType {
+  BILL
+  CHALLAN
+}
+
+// Bill/challan-এর একটা লাইন। productId থাকলে website-এর product থেকে বসানো, না থাকলে হাতে লেখা
+type BillLine {
+  productId   String? @db.ObjectId
+  variantId   String?
+  description String
+  quantity    Float
+  unit        String?
+  // Challan-এ দাম থাকে না (null)
+  rate        Float?
+}
+
+// নিজের বানানো ঘর, যেমন { label: "PO No", value: "123" }
+type BillField {
+  label String
+  value String
+}
+
+// VAT/Tax/অন্য charge: PERCENT হলে subtotal-এর উপর %, FIXED হলে টাকা
+type BillCharge {
+  label String
+  type  String // PERCENT | FIXED
+  value Float
+}
+
+model Bill {
+  id            String      @id @default(auto()) @map("_id") @db.ObjectId
+  type          BillDocType
+  // Bill: B2612001, Challan: C2612001 (মাসভিত্তিক ক্রমিক)
+  number        String      @unique
+  date          DateTime
+  customerName  String
+  customerPhone String?
+  address       String      @default("")
+  fields        BillField[]
+  items         BillLine[]
+  // শুধু Bill-এ: ছাড়, VAT/Tax, অগ্রিম। সব হিসাব server-এ
+  discount      Float       @default(0)
+  charges       BillCharge[]
+  advance       Float       @default(0)
+  subtotal      Float       @default(0)
+  total         Float       @default(0)
+  due           Float       @default(0)
+  note          String      @default("")
+  // Bill থেকে challan বানালে কোন bill থেকে
+  billId        String?     @db.ObjectId
+  createdById   String?     @db.ObjectId
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  @@index([type, date])
+  @@map("bills")
+}
+
+// Bill আর challan-এর ছাপার নকশা: উপরের ঠিকানা, ঘরের নাম, কোন ঘর দেখাবে (একটাই document, key = "main")
+model BillSetting {
+  id                String   @id @default(auto()) @map("_id") @db.ObjectId
+  key               String   @unique
+  config            Json
+  // উপরের logo আর মাঝের হালকা বাঁকা ছাপ (jolchap); না থাকলে BGP-র default
+  logo              String?
+  logoPublicId      String?
+  watermark         String?
+  watermarkPublicId String?
+  updatedAt DateTime @updatedAt
+
+  @@map("bill_settings")
+}
